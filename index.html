@@ -3258,6 +3258,122 @@ function matchEx(q, raw) {
   }
   return null;
 }
+/* ============================================================
+   WIKIPEDIA: gdy odpowiedzi nie ma w bazie, sprawdzamy hasło w pl.wikipedii i oceniamy je po popularności artykułu
+   ============================================================ */
+const WSTOP_N = 4;                                  // temat pytania szukamy w pierwszych kilku słowach po „Wymień”
+const WHEADS = [
+  ['aktor|aktork', 'aktor|aktork'], ['piosenkar|wokalist|wykonawc', 'piosenkar|wokalist|spiewa|muzyk|artyst|raper|zespol'],
+  ['raper', 'raper|hip-hop|hip hop'], ['pisarz|pisark|poet', 'pisarz|pisark|poet|autor|literat|dramaturg'],
+  ['malarz|malark', 'malarz|malark|artyst|grafik'], ['kompozytor', 'kompozytor'],
+  ['naukow|wynalazc', 'naukow|wynalaz|fizyk|chemik|biolog|matematyk|astronom|lekarz|inzynier|odkry'],
+  ['sportow|zawodnik|pilkarz|pilkars|tenisist|koszykarz|bokser|skoczek|skoczk|kierowc|lekkoatlet|siatkar|plywak', 'sportow|zawodnik|pilkarz|tenisist|koszykarz|bokser|skoczek|skoczk|kierowc|lekkoatlet|siatkar|plywak|zawodow'],
+  ['prezydent|premier|wladc|krol|cesarz|car|faraon|papiez|polityk', 'prezydent|premier|wladc|krol|cesarz|faraon|papiez|polityk|panowal|car '],
+  ['youtuber|influencer|streamer|tiktoker|bloger', 'youtub|influenc|stream|tiktok|bloger|internet|wideo|tworc'],
+  ['zespol|grup', 'zespol|grupa|kapela|muzyczn|band'], ['film', 'film'], ['serial', 'serial|telewizyj'],
+  ['gre|gier|gra', 'gr(a|y|e|ze)\\b|gier\\b|gra komputer|gra wideo|gra planszow'],
+  ['anime|manga', 'anime|manga|japo'], ['komiks|postac|bohater', 'komiks|postac|bohater|fikcyj'],
+  ['ksiazk|powiesc|utwor|lektur', 'ksiazk|powiesc|utwor|nowela|dramat|poemat|wiersz|album|piosenk'],
+  ['kraj|panstw', 'kraj|panstw'], ['miast|stolic|miejscowosc', 'miast|stolic|miejscowo|metropoli|gmin|wies'],
+  ['wysp', 'wysp'], ['rzek', 'rzek'], ['jezior', 'jezior'], ['gor|szczyt|pasm|wulkan', 'gor|szczyt|pasm|wulkan|masyw'],
+  ['pustyn', 'pustyn'], ['morz|ocean|zatok|ciesnin|polwysep|wodospad', 'morz|ocean|zatok|ciesnin|polwysep|wodospad'],
+  ['rekin', 'rekin|zarlacz'],
+  ['zwierz|ssak|ptak|ryb|gad|plaz|owad|pajak|pajecz|motyl|skorupiak|dinozaur|wez|malp|papug|kot|psa|pies|ras', 'gatunek|zwierz|ssak|ptak|ryb|gad|plaz|owad|pajak|pajecz|wez|malp|papug|kot\\b|kota|kotow|pies|psa|ras[ay]\\b'],
+  ['drzew|kwiat|roslin|grzyb', 'drzew|kwiat|roslin|grzyb|gatunek|rodzaj'],
+  ['pierwiast', 'pierwiast'], ['planet|gwiazd', 'planet|gwiazd|ksiezyc|obiekt'],
+  ['chorob', 'chorob|schorzen|zakazen|zespol'], ['kosc|miesn|narzad|hormon|witamin|bakter|wirus', 'kosc|miesn|narzad|hormon|witamin|bakter|wirus'],
+  ['kamien|mineral|skal|metal|gaz|kwas', 'kamien|mineral|skal|metal|gaz|kwas|pierwiast'],
+  ['mark|firm|bank|przedsiebiorstw', 'marka|przedsiebiorstw|firma|producent|spolka|bank|koncern|sieć|siec'],
+  ['aplikacj|portal|serwis|konsol|przegladark|jezyk programowania|system operacyjny', 'aplikacj|portal|serwis|konsol|przegladark|jezyk|system|program'],
+  ['instrument', 'instrument'], ['taniec', 'taniec|tanc'], ['sport|dyscyplin', 'sport|dyscyplin'],
+  ['potraw|danie|zup|ciast|deser|owoc|warzyw|napoj|alkohol|piw|wino|koktajl', 'potraw|danie|zup|ciast|deser|owoc|warzyw|napoj|alkohol|piwo|wino|koktajl|drink|kuchni|roslin'],
+  ['wojn|bitw|powstan', 'wojn|bitw|powstan|konflikt'], ['budowl|zamek|palac|architekt|stadion', 'budowl|zamek|palac|architekt|stadion|budynek'],
+];
+const wnorm = s => String(s || '').toLowerCase().replace(/ł/g, 'l').normalize('NFD').replace(/[̀-ͯ]/g, '');
+function wikiHead(q) {
+  if (q._wh !== undefined) return q._wh;
+  const toks = wnorm(q.q).replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/).filter(Boolean).slice(1, 1 + WSTOP_N);
+  let head = null;
+  for (const t of toks) {
+    const e = WHEADS.find(([pre]) => pre.split('|').some(x => t.startsWith(x)));
+    if (e) { head = new RegExp('\\b(?:' + e[1] + ')'); break; }
+  }
+  const req = [];
+  const nq = wnorm(q.q);
+  if (/polsk|polsc/.test(nq)) req.push(/pols/);
+  if (/afryc|afryk/.test(nq)) req.push(/afry/);
+  if (/azji|azjat/.test(nq)) req.push(/azj/);
+  if (/europi|europej/.test(nq)) req.push(/europ/);
+  if (/ameryc|ameryk/.test(nq)) req.push(/amer/);
+  const lm = q.q.match(/na liter[ęe] (\S)\./i);
+  const sm = q.q.match(/serii ([A-ZĄĆĘŁŃÓŚŹŻ][^\s,.]{3,})/);
+  if (sm && !/ lub | albo /.test(q.q)) req.push(new RegExp(wnorm(sm[1]).slice(0, 4)));
+  return (q._wh = head ? { head, req, letter: lm ? wnorm(lm[1]) : '' } : null);
+}
+const wikiEligible = q => !!(q && wikiHead(q));
+function wikiTier(avg) { return avg >= 1200 ? 'p' : avg >= 300 ? 's' : avg >= 90 ? 'r' : avg >= 25 ? 'd' : 'v'; }
+function wikiVariants(raw) {
+  const t = String(raw).trim().replace(/\s+/g, ' ');
+  const title = t.split(' ').map(cap).join(' ');
+  const sent = cap(t.toLowerCase());
+  return [...new Set([t, sent, title])];
+}
+function wikiPageFits(q, hd, pg, raw) {
+  if (!pg || pg.missing || pg.ns !== 0) return false;
+  if (pg.pageprops && pg.pageprops.disambiguation !== undefined) return false;
+  if (hd.letter && wnorm(raw).charAt(0) !== hd.letter && wnorm(pg.title).charAt(0) !== hd.letter) return false;
+  const txt = wnorm([pg.title, pg.description, pg.extract, (pg.categories || []).map(c => c.title).join(' ')].join(' '));
+  return hd.head.test(txt) && hd.req.every(r => r.test(txt));
+}
+async function wikiFetchJudge(q, raw) {
+  const hd = wikiHead(q);
+  const url = 'https://pl.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&origin=*&redirects=1&titles=' + encodeURIComponent(wikiVariants(raw).join('|')) +
+    '&prop=pageprops|description|extracts|categories|pageviews&ppprop=disambiguation&exintro=1&explaintext=1&exchars=1200&exlimit=max&cllimit=max&clshow=!hidden&pvipdays=60';
+  const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+  const to = setTimeout(() => { try { ctl && ctl.abort(); } catch (e) {} }, 8000);
+  let js;
+  try {
+    const r = await fetch(url, { credentials: 'omit', signal: ctl ? ctl.signal : undefined });
+    if (!r.ok) return { err: 1 };
+    js = await r.json();
+  } catch (e) { return { err: 1 }; } finally { clearTimeout(to); }
+  const pages = (js && js.query && js.query.pages) || [];
+  for (const pg of pages) {
+    if (!wikiPageFits(q, hd, pg, raw)) continue;
+    const vals = Object.values(pg.pageviews || {}).filter(v => typeof v === 'number');
+    const avg = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 90;
+    return { ok: 1, d: pg.title.replace(/\s*\(.*\)\s*$/, ''), t: wikiTier(avg), avg: Math.round(avg) };
+  }
+  return { no: 1 };
+}
+function wikiJudge(q, raw) {
+  const key = q.q + '|' + wnorm(raw);
+  const c = WIKI.cache.get(key);
+  if (c) return c;
+  const pr = wikiFetchJudge(q, raw).then(r => { if (r.err) WIKI.cache.delete(key); return r; });
+  WIKI.cache.set(key, pr);
+  return pr;
+}
+const WIKI = { cache: new Map(), busy: false };
+function learn(q, raw, disp, t) {
+  const idx = index(q);
+  [raw, disp].forEach(x => { const k = norm(x); if (k && !idx.has(k)) idx.set(k, { t, disp, wiki: 1 }); });
+  const wk = q._wk || (q._wk = {});
+  wk[norm(raw)] = wk[norm(disp)] = { d: disp, t };
+}
+function wikiFor(q, text) { const k = q && text ? norm(text) : ''; return k && q._wk && q._wk[k] || undefined; }
+const withW = d => { const w = wikiFor(curQ(), d.a); if (w) d.w = w; return d; };
+// wspólne wywołanie z formularzy: brak w bazie -> pytamy Wikipedię, a po sukcesie ponawiamy tę samą akcję
+function askWiki(q, raw, setH, retry, fail, failMsg) {
+  if (WIKI.busy) return;
+  if (!wikiEligible(q)) { fail(failMsg); return; }
+  WIKI.busy = true; setH('default', 'Nie ma tego w bazie. Sprawdzam w Wikipedii…');
+  wikiJudge(q, raw).then(j => {
+    WIKI.busy = false;
+    if (j && j.ok) { learn(q, raw, j.d, j.t); retry(); }
+    else fail(failMsg + (j && j.err ? ' Wikipedia jest teraz niedostępna.' : ' W Wikipedii też nie znalazłem pasującego hasła.'));
+  });
+}
 function tierEntries(q, t) { return (q[t] || '').split('|').filter(Boolean).map(firstAlias); }
 function zoneOf(m) {
   if (m < 200) return 'strefa epipelagiczna (pełne światło)';
@@ -3695,6 +3811,10 @@ function hostMsg(d, peer) {
   if (!p || p.bot) return;
   if (p.peer && peer && p.peer !== peer) return;
   p.seen = now;
+  if (d.t === 'a' && d.w && G.qi >= 0) {
+    const wq = BANK[G.qs[G.qi]], w = d.w, wa = String(d.a == null ? '' : d.a).slice(0, 40);
+    if (wq && wa && typeof w === 'object' && typeof w.d === 'string' && 'vdrsp'.includes(w.t) && w.d.length <= 60 && w.t.length === 1) learn(wq, wa, w.d.slice(0, 60), w.t);
+  }
   if (d.t === 'em') { if (now - (p.lastEm || 0) < 400 || !REACTS.includes(d.e)) return; p.lastEm = now; showReact(S && S.pl.find(x => x.id === p.id) || { n: p.name }, d.e); netSend({ t: 'em', pid: p.id, e: d.e }); return; }
   if (d.t === 'tm' && G.ph === 'lobby') { const to = G.players.find(x => x.id === d.to) || p; if (to === p || (to.bot && p.id === G.hostPid)) { to.tm = to.tm === 1 ? 0 : 1; changed(); } return; }
   if (d.t === 'sk') { const k = d.k | 0; if (k >= 0 && k < SKINS.length && p.k !== k) { p.k = k; changed(); } return; }
@@ -4031,7 +4151,7 @@ function hostReveal() {
     }
     p.total += pts;
     if (r.base > 0 && !ex.du && (!G.best || r.base > G.best.p)) G.best = { n: p.name, a: r.m.disp, p: r.base, t: r.tr };
-    G.res.push(Object.assign({ id: p.id, a: r.raw.slice(0, 40), tr: r.tr, p: pts, bp: ex.du ? 0 : r.base, e: r.raw ? 0 : 1 }, ex));
+    G.res.push(Object.assign({ id: p.id, a: r.raw.slice(0, 40), tr: r.tr, p: pts, bp: ex.du ? 0 : r.base, e: r.raw ? 0 : 1 }, ex, r.m && r.m.wiki ? { w: 1 } : null));
   });
   if (G.mode === 'p') {
     const mt = G.cur, ra = G.res.find(x => x.id === mt.a), rb = G.res.find(x => x.id === mt.b);
@@ -4410,7 +4530,7 @@ function doSubmit(text) {
   sentRound = S.i; sentAt = Date.now(); sentText = String(text || '').trim().slice(0, 40);
   input.disabled = true; $('#send').disabled = true; $('#pass').disabled = true;
   input.classList.remove('bad', 'near');
-  act({ t: 'a', pid: ME.pid, a: sentText });
+  act(withW({ t: 'a', pid: ME.pid, a: sentText }));
   render();
 }
 function trySubmit() {
@@ -4422,13 +4542,15 @@ function trySubmit() {
   if (!q) { doSubmit(raw); return; }           // brak banku (inna wersja): nie sprawdzamy
   const r = matchEx(q, raw);
   if (r && r.exact) { doSubmit(raw); return; }
-  if (r) {                                      // blisko: najpierw poprawka, potem drugi Enter
-    input.value = r.disp; input.classList.remove('bad'); input.classList.add('near');
-    setHint('fix', 'Czy chodziło o „' + cap(r.disp) + '”? Popraw i naciśnij Enter jeszcze raz, żeby wysłać.');
-    try { input.setSelectionRange(input.value.length, input.value.length); } catch (e) {}
+  if (r) {                                      // blisko: najpierw sprawdzamy Wikipedię, potem poprawka i drugi Enter
+    askWiki(q, raw, setHint, trySubmit, () => {
+      input.value = r.disp; input.classList.remove('bad'); input.classList.add('near');
+      setHint('fix', 'Czy chodziło o „' + cap(r.disp) + '”? Popraw i naciśnij Enter jeszcze raz, żeby wysłać.');
+      try { input.setSelectionRange(input.value.length, input.value.length); } catch (e) {}
+    }, '');
     return;
   }
-  rejectInput('Nie ma takiej odpowiedzi na liście. Spróbuj innej albo wybierz „Pas”.');
+  askWiki(q, raw, setHint, trySubmit, rejectInput, 'Nie ma takiej odpowiedzi na liście. Spróbuj innej albo wybierz „Pas”.');
 }
 function rejectInput(msg) {
   const input = $('#ans');
@@ -4821,7 +4943,8 @@ function renderDetails() {
     const others = q ? tierEntries(q, r.tr).filter(x => norm(x) !== norm(disp)).slice(0, 4).map(cap) : [];
     const sub = [];
     sub.push(h('b', { text: tier.name }), ' to ' + (tier.pts ? tier.pts + ' pkt' : 'brak punktów') + ', nurek zszedł na ' + depth.toLocaleString('pl-PL') + ' m: ' + zoneOf(depth) + '.');
-    if (norm(disp) !== norm(r.a)) sub.push(' Wpisano „' + r.a + '”, w bazie jako „' + disp + '”.');
+    if (r.w) sub.push(' Tej odpowiedzi nie było w bazie. Znaleziona w Wikipedii, oceniona po popularności hasła.');
+    else if (norm(disp) !== norm(r.a)) sub.push(' Wpisano „' + r.a + '”, w bazie jako „' + disp + '”.');
     if (total) sub.push(' Na tym poziomie jest ' + total + ' ' + (total === 1 ? 'odpowiedź' : 'odpowiedzi') + (others.length ? ', np. ' + others.join(', ') + '.' : '.'));
     det.append(h('div', { class: 'drow', style: '--c:var(--t-' + tier.id + ')' },
       h('div', { class: 'top' }, avatar(p.c, p.k), h('span', { class: 'who', text: who }), h('span', { class: 'ans-t', text: disp }), h('span', { class: 'nums', text: '+' + r.p + ' pkt · ' + depth.toLocaleString('pl-PL') + ' m' })),
@@ -5047,11 +5170,13 @@ function tryBomb() {
     sendBomb(raw); return;
   }
   if (r) {
-    input.value = r.disp; input.classList.remove('bad'); input.classList.add('near');
-    setBHint('fix', 'Czy chodziło o „' + cap(r.disp) + '”? Naciśnij Enter jeszcze raz, żeby podać dalej.');
+    askWiki(q, raw, setBHint, tryBomb, () => {
+      input.value = r.disp; input.classList.remove('bad'); input.classList.add('near');
+      setBHint('fix', 'Czy chodziło o „' + cap(r.disp) + '”? Naciśnij Enter jeszcze raz, żeby podać dalej.');
+    }, '');
     return;
   }
-  bReject('Nie ma takiej odpowiedzi na liście. Spróbuj innej.');
+  askWiki(q, raw, setBHint, tryBomb, bReject, 'Nie ma takiej odpowiedzi na liście. Spróbuj innej.');
 }
 function bReject(msg) {
   const input = $('#bans');
@@ -5063,7 +5188,7 @@ function bReject(msg) {
 function sendBomb(text) {
   bSent = { ps: S.ps, h: S.h, at: Date.now() };
   $('#bans').disabled = true; $('#bsend').disabled = true;
-  act({ t: 'a', pid: ME.pid, a: text });
+  act(withW({ t: 'a', pid: ME.pid, a: text }));
   if (isHost === false) setBHint('default', 'Podaję rozdymkę dalej…');
 }
 $('#bform').addEventListener('submit', e => { e.preventDefault(); tryBomb(); });
@@ -5195,7 +5320,7 @@ function qReject(msg) {
 function sendQuiz(text) {
   qSent = { at: Date.now(), text };
   $('#qans').disabled = true; $('#qsend').disabled = true; $('#qpass').disabled = true;
-  act({ t: 'a', pid: ME.pid, a: text });
+  act(withW({ t: 'a', pid: ME.pid, a: text }));
   setQHint('default', text ? 'Wysłano. Sprawdzamy odpowiedź…' : 'Pas.');
 }
 function tryQuiz() {
@@ -5207,11 +5332,13 @@ function tryQuiz() {
   const r = matchEx(q, raw);
   if (r && r.exact) { sendQuiz(raw); return; }
   if (r) {
-    input.value = r.disp; input.classList.remove('bad'); input.classList.add('near');
-    setQHint('fix', 'Czy chodziło o „' + cap(r.disp) + '”? Naciśnij Enter jeszcze raz, żeby wysłać.');
+    askWiki(q, raw, setQHint, tryQuiz, () => {
+      input.value = r.disp; input.classList.remove('bad'); input.classList.add('near');
+      setQHint('fix', 'Czy chodziło o „' + cap(r.disp) + '”? Naciśnij Enter jeszcze raz, żeby wysłać.');
+    }, '');
     return;
   }
-  qReject('Nie ma takiej odpowiedzi na liście. Spróbuj innej albo wybierz „Pas”.');
+  askWiki(q, raw, setQHint, tryQuiz, qReject, 'Nie ma takiej odpowiedzi na liście. Spróbuj innej albo wybierz „Pas”.');
 }
 function autoQuiz() {
   const raw = $('#qans').value.trim(), q = curQ();
@@ -5415,7 +5542,7 @@ function tryLd() {
   const input = $('#ld-ans'), raw = input.value.trim();
   if (!raw) { ldReject('Wpisz odpowiedź.'); return; }
   const q = curQ();
-  const send = t => { ldSent = { at: Date.now(), t, n: (S.gt || []).length }; $('#ld-ans').disabled = true; $('#ld-send').disabled = true; act({ t: 'a', pid: ME.pid, a: t }); };
+  const send = t => { ldSent = { at: Date.now(), t, n: (S.gt || []).length }; $('#ld-ans').disabled = true; $('#ld-send').disabled = true; act(withW({ t: 'a', pid: ME.pid, a: t })); };
   if (!q) { send(raw); return; }
   const used = (S.gt || []).map(u => norm(u.a));
   const r = matchEx(q, raw);
@@ -5423,8 +5550,8 @@ function tryLd() {
     if (used.includes(norm(r.disp))) { ldReject('„' + cap(r.disp) + '” już padło. Podaj inną odpowiedź.'); return; }
     send(raw); return;
   }
-  if (r) { input.value = r.disp; input.classList.remove('bad'); input.classList.add('near'); setLdHint('fix', 'Czy chodziło o „' + cap(r.disp) + '”? Naciśnij Enter jeszcze raz.'); return; }
-  ldReject('Nie ma takiej odpowiedzi na liście. Spróbuj innej.');
+  if (r) { askWiki(q, raw, setLdHint, tryLd, () => { input.value = r.disp; input.classList.remove('bad'); input.classList.add('near'); setLdHint('fix', 'Czy chodziło o „' + cap(r.disp) + '”? Naciśnij Enter jeszcze raz.'); }, ''); return; }
+  askWiki(q, raw, setLdHint, tryLd, ldReject, 'Nie ma takiej odpowiedzi na liście. Spróbuj innej.');
 }
 $('#ld-form').addEventListener('submit', e => { e.preventDefault(); tryLd(); });
 $('#ld-ans').addEventListener('input', () => { const i = $('#ld-ans'); i.classList.remove('bad', 'near'); if (ldHintState !== 'default') setLdHint('default', 'Podaj ' + (S ? S.nd : '') + ' różnych odpowiedzi z listy.'); });
@@ -5525,7 +5652,7 @@ setInterval(() => {
       tickTimer();
       const m = me();
       if (remaining() <= 0 && !(m && m.s) && sentRound !== S.i) autoSubmit();
-      if (sentRound === S.i && m && !m.s && now - sentAt > 1600) { sentAt = now; act({ t: 'a', pid: ME.pid, a: sentText }); }
+      if (sentRound === S.i && m && !m.s && now - sentAt > 1600) { sentAt = now; act(withW({ t: 'a', pid: ME.pid, a: sentText })); }
     } else if (S.ph === 'br') {
       $('#bk-bar').style.transform = 'scaleX(' + (Math.max(0, S.nl - (now - S.rx)) / 8000) + ')';
     } else if (S.ph === 'v' || S.ph === 'w' || S.ph === 'lr') {
@@ -5534,7 +5661,7 @@ setInterval(() => {
       if (S.ph === 'v' && bidSent && mm && !mm.s && now - bidSent.at > 2200) { act({ t: 'v', pid: ME.pid, b: bidSent.b }); bidSent.at = now; }
       if (S.ph === 'w' && ldSent) {
         if ((S.gt || []).length > ldSent.n) { ldSent = null; $('#ld-ans').value = ''; updBid(); setTimeout(() => { try { $('#ld-ans').focus({ preventScroll: true }); } catch (e) {} }, 30); }
-        else if (now - ldSent.at > 2200) { act({ t: 'a', pid: ME.pid, a: ldSent.t }); ldSent.at = now; }
+        else if (now - ldSent.at > 2200) { act(withW({ t: 'a', pid: ME.pid, a: ldSent.t })); ldSent.at = now; }
       }
       if (S.ph === 'lr') $('#ld-nextbar').style.transform = 'scaleX(' + (Math.max(0, S.nl - (now - S.rx)) / 20000) + ')';
     } else if (S.ph === 'o') {
@@ -5548,7 +5675,7 @@ setInterval(() => {
       if (S.ph === 'c' && pickSent && now - pickSent.at > 2200) { act({ t: 'k', pid: ME.pid, to: pickSent.to }); pickSent.at = now; }
       if (S.ph === 'a' && S.tg === ME.pid) {
         if (!qSent && Math.max(0, S.left - (now - S.rx)) <= 0) autoQuiz();
-        else if (qSent && now - qSent.at > 2500) { act({ t: 'a', pid: ME.pid, a: qSent.text }); qSent.at = now; }
+        else if (qSent && now - qSent.at > 2500) { act(withW({ t: 'a', pid: ME.pid, a: qSent.text })); qSent.at = now; }
       }
     } else if (S.ph === 'rt') {
       $('#qnextbar').style.transform = 'scaleX(' + (Math.max(0, S.nl - (now - S.rx)) / 20000) + ')';
@@ -5609,7 +5736,7 @@ setInterval(() => {
   changed();
 })();
 initCats();
-window.__kd = { setDim, BANK, match, norm, TIERS, pickQuestions, catOf, state: () => ({ S, G }) };
+window.__kd = { changed, wikiJudge, wikiHead, learn, setDim, BANK, match, norm, TIERS, pickQuestions, catOf, state: () => ({ S, G }) };
 })();
 </script>
 </body></html>
