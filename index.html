@@ -3569,8 +3569,19 @@ let view = 'home';
 let hostPeer = null, lastBc = 0, joinTimer = 0, sendFailed = false;
 
 // Transport zapasowy (hosting poza claude.ai): WebRTC przez PeerJS. Host = peer o id z kodu gry.
+// Serwery ICE: STUN pozwala połączyć się przez różne routery, a TURN (przekaźnik) przez sieć komórkową i różne wifi.
+// Własne serwery (np. klucz z metered.ca albo Cloudflare) można dopisać w window.KD_TURN jako tablicę {urls, username, credential}.
+function iceServers() {
+  const own = Array.isArray(window.KD_TURN) ? window.KD_TURN : [];
+  return [
+    ...own,
+    { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun.cloudflare.com:3478', 'stun:global.stun.twilio.com:3478'] },
+    { urls: ['turn:openrelay.metered.ca:80', 'turn:openrelay.metered.ca:443', 'turn:openrelay.metered.ca:443?transport=tcp', 'turns:openrelay.metered.ca:443?transport=tcp'], username: 'openrelayproject', credential: 'openrelayproject' },
+  ];
+}
 function peerApi() {
-  const opts = window.KD_PEER_OPTS || {};
+  const base = window.KD_PEER_OPTS || {};
+  const opts = Object.assign({}, base, { config: Object.assign({ iceServers: iceServers(), iceCandidatePoolSize: 4 }, base.config || {}) });
   return {
     join: (name, host) => new Promise((resolve, reject) => {
       const id = 'krilldive-' + name.replace(/^kd-/, '');
@@ -3592,7 +3603,8 @@ function peerApi() {
         else {
           const c = peer.connect(id, { reliable: true });
           c.on('open', () => { hook(c); opened = true; resolve(room); });
-          setTimeout(() => { if (!opened) { opened = true; try { peer.destroy(); } catch (x) {} reject(new Error('timeout')); } }, 9000);
+          c.on('error', e => { if (!opened) { opened = true; try { peer.destroy(); } catch (x) {} reject(e); } });
+          setTimeout(() => { if (!opened) { opened = true; try { peer.destroy(); } catch (x) {} reject(new Error('timeout')); } }, 20000);
         }
       });
     }),
@@ -4436,10 +4448,10 @@ async function startJoin(code) {
   readName();
   CODE = code; isHost = false; S = null; hostPeer = null;
   view = 'joining'; render();
-  try { await enterRoom(code, false); } catch (e) { toHome(e && e.type === 'peer-unavailable' ? 'Nie znaleziono gry o kodzie ' + code + '. Sprawdź kod i czy host ma otwartą stronę.' : 'Nie udało się połączyć z hostem (' + ((e && e.type) || 'błąd sieci') + '). Spróbuj na tej samej sieci Wi‑Fi albo za chwilę ponownie.'); return; }
+  try { await enterRoom(code, false); } catch (e) { toHome(e && e.type === 'peer-unavailable' ? 'Nie znaleziono gry o kodzie ' + code + '. Sprawdź kod i czy host ma otwartą stronę.' : 'Nie udało się połączyć z hostem (' + ((e && e.type) || 'błąd sieci') + '). Sprawdź kod, internet i spróbuj ponownie. Jeśli to nie pomaga, spróbuj na tej samej sieci Wi‑Fi co host.'); return; }
   const hello = () => { if (view === 'joining' || (view === 'room' && !isHost)) netSend({ t: 'h', pid: ME.pid, n: ME.name, k: ME.skin }); };
   hello();
-  joinTimer = setTimeout(() => { if (view === 'joining') toHome('Połączono, ale host nie przyjął Cię: pokój jest pełny albo gra już trwa.'); }, 7000);
+  joinTimer = setTimeout(() => { if (view === 'joining') toHome('Połączono, ale host nie przyjął Cię: pokój jest pełny albo gra już trwa.'); }, 12000);
 }
 $('#btn-join').addEventListener('click', async () => {
   const raw = $('#code').value.trim();
@@ -4664,7 +4676,7 @@ function updDim(cur) { setDim(cur === 'play' || cur === 'final' || cur === 'lobb
     const n = $('#net');
     n.classList.toggle('on', !!api);
     n.querySelector('span').textContent = api
-      ? 'Gra online dostępna. Host zakłada pokój, reszta dołącza z listy, kodem albo nickiem hosta.'
+      ? 'Gra online dostępna, także przez różne sieci Wi‑Fi i dane komórkowe. Host zakłada pokój, reszta dołącza z listy, kodem albo nickiem hosta.'
       : 'Gra online niedostępna w tym widoku. Możesz zagrać z botami jako host.';
   });
 })();
